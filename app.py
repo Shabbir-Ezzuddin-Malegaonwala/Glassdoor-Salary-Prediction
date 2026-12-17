@@ -1,69 +1,58 @@
-from flask import Flask, render_template, request
+"""Web page for the model. Run: python app.py"""
+
+import math
+from pathlib import Path
+
+import joblib
 import pandas as pd
-import pickle
-import os
+from flask import Flask, render_template, request
 
-# Initialize Flask application
+from fields import COLUMNS, FIELDS
+
 app = Flask(__name__)
+model = joblib.load(Path(__file__).parent / "model.joblib")
 
-# Load the trained model and column transformer
-def predict_salary(input_data):
-    """
-    Predict employee base salary using trained XGBoost model
-    
-    Args:
-        input_data (DataFrame): Employee information
-    
-    Returns:
-        str: Formatted salary prediction
-    """
-    try:
-        model_path = os.path.join(os.path.dirname(__file__), "model.pkl")
-        transformer_path = os.path.join(os.path.dirname(__file__), "columntransformer.pkl")
-        
-        xgb_model = pickle.load(open(model_path, "rb"))
-        col_transformer = pickle.load(open(transformer_path, "rb"))
-        
-        transformed_input = col_transformer.fit_transform(input_data)
-        predicted_salary = round(xgb_model.predict(transformed_input)[0])
-        
-        # Format salary with proper currency symbol
-        salary_str = f"${predicted_salary:,}"
-        return salary_str
-    except Exception as e:
-        return f"Error: {str(e)}"
 
-@app.route("/")
+def read_form(form):
+    """Returns the checked values, or raises ValueError with a message for the visitor."""
+    values = {}
+    for field in FIELDS:
+        raw = form.get(field["name"], "").strip()
+        if field["kind"] == "choice":
+            if raw not in field["options"]:
+                raise ValueError(f"Please choose a value for “{field['label']}”.")
+            values[field["name"]] = raw
+            continue
+        try:
+            number = float(raw)
+        except ValueError:
+            number = math.nan
+        # A missing number fails this check too.
+        if not field["min"] <= number <= field["max"]:
+            raise ValueError(f"“{field['label']}” must be between {field['min']} and {field['max']}.")
+        values[field["name"]] = number
+    return values
+
+
+def predict(values):
+    row = pd.DataFrame([values], columns=COLUMNS)
+    salary = float(model.predict(row)[0])
+    return {"headline": f"${salary:,.0f} a year", "detail": "Estimated base pay, before any bonus."}
+
+
+@app.route("/", methods=["GET", "POST"])
 def home():
-    """Render the home page"""
-    return render_template("home.html")
+    entered = {field["name"]: str(field["default"]) for field in FIELDS}
+    result = error = None
+    if request.method == "POST":
+        entered |= request.form.to_dict()
+        try:
+            result = predict(read_form(request.form))
+        except ValueError as problem:
+            error = str(problem)
+    page = render_template("index.html", fields=FIELDS, entered=entered, result=result, error=error)
+    return page, 400 if error else 200
 
-@app.route("/predict", methods=["POST"])
-def calculate_salary():
-    """Process employee data and return salary prediction"""
-    try:
-        # Extract form data with validation
-        job_title = request.form["JobTitle"]
-        age = int(request.form["Age"])
-        gender = request.form["Gender"]
-        performance_eval = int(request.form["PerfEval"])
-        education_level = request.form["Education"]
-        department = request.form["Dept"]
-        seniority_level = int(request.form["Seniority"])
-
-        # Create DataFrame with employee information
-        employee_data = pd.DataFrame(
-            data=[[job_title, age, gender, performance_eval, education_level, department, seniority_level]], 
-            columns=['JobTitle', 'Age', 'Gender', 'PerfEval', 'Education', 'Dept', 'Seniority']
-        )
-
-        # Get salary prediction
-        predicted_salary = predict_salary(employee_data)
-        return render_template("display.html", data=predicted_salary)
-    
-    except Exception as e:
-        error_msg = f"An error occurred: {str(e)}"
-        return render_template("display.html", data=error_msg)
 
 if __name__ == "__main__":
-    app.run(debug=True, host='0.0.0.0', port=5001)
+    app.run(port=5001)
